@@ -24,7 +24,7 @@ class SparseViTBlock(nn.Module):
         )
         self.reconstruct_conv = nn.Conv2d(embed_dim, embed_dim, 3, 1, 1)
 
-    def forward(self, x, keep_mask=None, H=None, W=None):
+    def forward(self, x, keep_mask=None, topk_idx=None, H=None, W=None):
         B, N, C = x.shape
         if keep_mask is None or keep_mask.all():
             x_norm = self.norm1(x)
@@ -33,31 +33,41 @@ class SparseViTBlock(nn.Module):
             x = x + self.mlp(self.norm2(x))
             return x
 
-        # 1. Sparse token processing
-        retained_x = []
-        for b in range(B):
-            retained_x.append(x[b:b+1, keep_mask[b]])
-        # We process separately if mask sizes vary, but for batch_size=1 it's simple
-        if B == 1:
-            sparse_x = retained_x[0] # [1, k, C]
-            x_norm = self.norm1(sparse_x)
-            attn_out, _ = self.attn(x_norm, x_norm, x_norm)
-            sparse_x = sparse_x + attn_out
-            sparse_x = sparse_x + self.mlp(self.norm2(sparse_x))
-            
-            # Scatter back
-            out_x = x.clone()
-            out_x[0, keep_mask[0]] = sparse_x[0]
-        else:
-            raise NotImplementedError("Batch size > 1 sparse scattering not implemented for pilot.")
-
-        # 2. Dense reconstruction using neighbors for skipped tokens
+        # 1. Sparse token processing via torch.gather
+        # topk_idx: [B, K] sorted indices
+        K = topk_idx.shape[1]
+        
+        # Runtime assertions
+        assert N == H * W, f"Original token count N ({N}) does not match H*W ({H*W})"
+        assert keep_mask.sum(dim=1).eq(K).all(), f"Retained token mask counts do not match K ({K})"
+        
+        # Gather into shorter tensor [B, K, C]
+        # topk_idx expanded to [B, K, C]
+        gather_idx = topk_idx.unsqueeze(-1).expand(B, K, C)
+        sparse_x = torch.gather(x, 1, gather_idx) # [B, K, C]
+        
+        # Expensive operations strictly on [B, K, C]
+        x_norm = self.norm1(sparse_x)
+        attn_out, _ = self.attn(x_norm, x_norm, x_norm)
+        sparse_x = sparse_x + attn_out
+        sparse_x = sparse_x + self.mlp(self.norm2(sparse_x))
+        
+        assert sparse_x.shape[1] == K, f"Processed token count {sparse_x.shape[1]} != K {K}"
+        
+        # 2. Scatter processed tokens back to dense grid [B, N, C]
+        out_x = x.clone() # Keep un-updated values for skipped tokens
+        out_x.scatter_(1, gather_idx, sparse_x)
+        
+        # 3. Dense reconstruction using neighbors for skipped tokens
         out_2d = out_x.transpose(1, 2).view(B, C, H, W)
         reconstructed = self.reconstruct_conv(out_2d)
-        reconstructed_flat = reconstructed.flatten(2).transpose(1, 2)
+        reconstructed_flat = reconstructed.flatten(2).transpose(1, 2) # [B, N, C]
         
-        # Keep processed tokens, use reconstruction for skipped tokens
+        # Keep processed tokens (from mask), use reconstruction for skipped tokens
         final_x = torch.where(keep_mask.unsqueeze(-1), out_x, reconstructed_flat)
+        
+        assert final_x.shape == (B, N, C), f"Final dense-grid size {final_x.shape} != {(B, N, C)}"
+        
         return final_x
 
 class PilotRestorer(nn.Module):
@@ -94,20 +104,21 @@ class PilotRestorer(nn.Module):
         # Determine mask
         if selector_type == 'dense' or retention_ratio == 1.0:
             mask = None
+            topk_idx = None
         else:
             selector = self.selectors[selector_type]
             if selector_type == 'learned':
-                mask = selector.get_mask(feat, retention_ratio, H=H, W=W)
+                mask, topk_idx = selector.get_mask(feat, retention_ratio, H=H, W=W)
             elif selector_type == 'oracle':
-                mask = selector.get_mask(feat, retention_ratio, oracle_scores=oracle_scores)
+                mask, topk_idx = selector.get_mask(feat, retention_ratio, oracle_scores=oracle_scores)
             elif selector_type in ['variance', 'saliency']:
-                mask = selector.get_mask(x, retention_ratio)
+                mask, topk_idx = selector.get_mask(x, retention_ratio)
             else: # random
-                mask = selector.get_mask(feat, retention_ratio)
+                mask, topk_idx = selector.get_mask(feat, retention_ratio)
                 
         # Forward through sparse blocks
         for block in self.blocks:
-            feat = block(feat, keep_mask=mask, H=H, W=W)
+            feat = block(feat, keep_mask=mask, topk_idx=topk_idx, H=H, W=W)
             
         feat_out = feat.transpose(1, 2).view(B, self.embed_dim, H, W)
         out = self.decoder(feat_out)

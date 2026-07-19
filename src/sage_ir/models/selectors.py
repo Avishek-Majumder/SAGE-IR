@@ -15,6 +15,7 @@ class TokenSelector:
         retention_ratio: float between 0.0 and 1.0
         Returns:
             Boolean mask [B, N] where True indicates retention.
+            Sorted indices [B, K] of the retained tokens.
         """
         raise NotImplementedError
 
@@ -29,9 +30,10 @@ class RandomSelector(TokenSelector):
         k = max(1, int(N * retention_ratio))
         scores = torch.rand(B, N, device=x.device)
         _, topk_idx = torch.topk(scores, k, dim=-1)
+        topk_idx, _ = torch.sort(topk_idx, dim=-1)
         mask = torch.zeros(B, N, dtype=torch.bool, device=x.device)
         mask.scatter_(1, topk_idx, True)
-        return mask
+        return mask, topk_idx
 
 class LocalVarianceSelector(TokenSelector):
     def get_mask(self, x, retention_ratio, **kwargs):
@@ -45,9 +47,10 @@ class LocalVarianceSelector(TokenSelector):
         
         k = max(1, int(N * retention_ratio))
         _, topk_idx = torch.topk(var, k, dim=-1)
+        topk_idx, _ = torch.sort(topk_idx, dim=-1)
         mask = torch.zeros(B, N, dtype=torch.bool, device=x.device)
         mask.scatter_(1, topk_idx, True)
-        return mask
+        return mask, topk_idx
 
 class SobelSaliencySelector(TokenSelector):
     def get_mask(self, x, retention_ratio, **kwargs):
@@ -69,9 +72,10 @@ class SobelSaliencySelector(TokenSelector):
         
         k = max(1, int(N * retention_ratio))
         _, topk_idx = torch.topk(saliency, k, dim=-1)
+        topk_idx, _ = torch.sort(topk_idx, dim=-1)
         mask = torch.zeros(B, N, dtype=torch.bool, device=x.device)
         mask.scatter_(1, topk_idx, True)
-        return mask
+        return mask, topk_idx
 
 class OracleRiskSelector(TokenSelector):
     def get_mask(self, x, retention_ratio, oracle_scores=None, **kwargs):
@@ -80,9 +84,10 @@ class OracleRiskSelector(TokenSelector):
         
         k = max(1, int(N * retention_ratio))
         _, topk_idx = torch.topk(oracle_scores, k, dim=-1)
+        topk_idx, _ = torch.sort(topk_idx, dim=-1)
         mask = torch.zeros(B, N, dtype=torch.bool, device=x.device)
         mask.scatter_(1, topk_idx, True)
-        return mask
+        return mask, topk_idx
 
 class LearnedRiskSelector(TokenSelector):
     def __init__(self, predictor, patch_size=8):
@@ -95,6 +100,7 @@ class LearnedRiskSelector(TokenSelector):
         
         k = max(1, int(N * retention_ratio))
         _, topk_idx = torch.topk(predicted_risk, k, dim=-1)
+        topk_idx, _ = torch.sort(topk_idx, dim=-1)
         mask = torch.zeros(B, N, dtype=torch.bool, device=features.device)
         mask.scatter_(1, topk_idx, True)
-        return mask
+        return mask, topk_idx
