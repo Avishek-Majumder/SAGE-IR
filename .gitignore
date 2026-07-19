@@ -1,5 +1,5 @@
 # Data and large artifacts
-data/
+/data/
 local_samples/*
 !local_samples/README.md
 checkpoints/
