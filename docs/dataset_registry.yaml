@@ -1,14 +1,19 @@
 datasets:
   div2k:
     source: "ETH DIV2K / Kaggle mirror"
+    type: "image"
     kaggle_slug: "soumikrakshit/div2k-high-resolution-images"
     role: [clean_base, synthetic_degradation]
     local_download: false
   rain100:
+    source: "Rain100 / Kaggle mirror"
+    type: "image"
     kaggle_slug: "bshaurya/rain-dataset"
     role: [derain_train, derain_test]
     local_download: false
   reside6k:
+    source: "RESIDE-6K / Kaggle mirror"
+    type: "image"
     kaggle_slug: "kmljts/reside-6k"
     role: [dehaze_train, dehaze_test]
     local_download: false

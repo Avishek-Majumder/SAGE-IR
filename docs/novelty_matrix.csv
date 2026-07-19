@@ -1,0 +1,15 @@
+paper,spatially_adaptive_degradation_guidance,degradation_prototypes_or_memory_bank,semantic_degradation_representation,frequency_modeling,mixture_or_routing_of_experts,sparse_expert_activation,uncertainty_estimation,iterative_assessment_and_refinement,test_time_adaptation,physical_degradation_modeling,mamba_or_state_space_blocks,linear_attention,local_global_feature_calibration,efficiency_aware_optimization,mixed_and_unseen_degradation_testing
+QuReC,1,1,1,0,0,0,0,0,0,0,0,0,1,0,1
+Retrieve-to-Restore,0,1,0,0,0,0,0,0,0,0,0,0,0,1,0
+FAPE-IR,0,0,1,1,1,1,0,0,0,0,0,0,0,0,1
+RAR,0,0,0,0,0,0,1,1,0,0,0,0,0,0,1
+OPIR,0,0,0,0,0,0,1,0,0,1,0,0,0,0,1
+UniLDiff,0,0,0,0,1,1,0,0,0,0,0,0,0,0,1
+DCTTA,0,0,0,0,0,0,0,0,1,0,0,0,0,0,1
+ACL,0,0,0,0,0,0,0,0,0,0,0,1,0,1,0
+MaIR,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0
+MambaIRv2,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0
+EAMamba,0,0,0,0,0,0,0,0,0,0,1,0,0,1,0
+DFPIR,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0
+Defusion,0,0,1,0,0,0,0,0,0,0,0,0,0,0,1
+SAGE-IR (Original Proposal),1,0,1,0,1,1,1,1,0,0,0,1,1,1,1

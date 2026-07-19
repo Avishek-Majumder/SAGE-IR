@@ -1,0 +1,37 @@
+baselines:
+  - name: QuReC
+    venue: arXiv (July 16, 2026)
+    repository: https://github.com/zhoushen1/QuReC
+    parameters: unknown
+  - name: FAPE-IR
+    venue: CVPR 2026
+    repository: https://github.com/Programmergg/FAPE-IR
+    parameters: unknown
+  - name: Restore, Assess, Repeat (RAR)
+    venue: CVPR 2026
+    repository: https://github.com/saic-fi/RAR
+    parameters: unknown
+  - name: Retrieve-to-Restore
+    venue: CVPR 2026
+    repository: unknown
+    parameters: lightweight
+  - name: ACLNet
+    venue: CVPR 2025
+    repository: https://github.com/yubingu/ACLNet
+    parameters: low
+  - name: MaIR
+    venue: CVPR 2025
+    repository: https://github.com/MaIR-team/MaIR
+    parameters: unknown
+  - name: MambaIRv2
+    venue: CVPR 2025
+    repository: https://github.com/csguoh/MambaIR
+    parameters: unknown
+  - name: EAMamba
+    venue: ICCV 2025
+    repository: https://github.com/daidaijr/EAMamba
+    parameters: highly_efficient
+  - name: Defusion
+    venue: CVPR 2025
+    repository: https://github.com/Defusion/Defusion
+    parameters: unknown
