@@ -13,7 +13,7 @@ The current hypothesis—"SAGE-IR: Semantic-Aligned Gated Experts for All-in-One
 - **Hypothesis**: Redundant background regions can be skipped during deep feature processing based on early semantic uncertainty.
 - **Exact Unresolved Problem**: Current efficient models (ACL, MaIR) still process all pixels uniformly; Retrieve-to-Restore improves efficiency but still processes full dense features.
 - **Proposed Mechanism**: A lightweight token-dropping predictor that operates on early degraded features to select top-k informative tokens.
-- **Difference from Closest Papers**: Unlike MoE (which selects *which* parameters to use), this selects *where* to compute.
+- **Difference from Closest Papers**: Unlike MoE (which selects *which* parameters to use), this selects *where* to compute, and explicitly routes skipped tokens through a dense reconstruction path (similar to CoReDiT) to preserve pixel-level fidelity without visual discontinuities.
 - **Minimum Viable Experiment**: Train a small U-Net with token dropping on DIV2K and evaluate PSNR vs MACs on CBSD68.
 - **Failure Criteria**: Cannot achieve >30% MAC reduction without >0.5 dB PSNR drop.
 - **Compute Estimate**: Low (Trainable on Kaggle GPUs).

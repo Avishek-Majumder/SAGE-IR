@@ -35,3 +35,43 @@ baselines:
     venue: CVPR 2025
     repository: https://github.com/Defusion/Defusion
     parameters: unknown
+  - name: SANA-SR
+    venue: arXiv (2026)
+    repository: unknown
+    parameters: 344M
+  - name: ATD
+    venue: TPAMI
+    repository: unknown
+    parameters: unknown
+  - name: Continuous Expert Assembly
+    venue: arXiv 2026
+    repository: unknown
+    parameters: unknown
+  - name: Token Cropr
+    venue: CVPR 2025
+    repository: unknown
+    parameters: unknown
+  - name: Dyna-ViT
+    venue: CVPR 2026
+    repository: unknown
+    parameters: unknown
+  - name: CPL
+    venue: TPAMI
+    repository: unknown
+    parameters: unknown
+  - name: SDHDM
+    venue: CVPR 2026
+    repository: unknown
+    parameters: unknown
+  - name: NanoSD
+    venue: CVPR 2026
+    repository: unknown
+    parameters: unknown
+  - name: Hi-Lo Prune
+    venue: CVPR 2026
+    repository: unknown
+    parameters: unknown
+  - name: DToP
+    venue: CVPR
+    repository: unknown
+    parameters: unknown

@@ -59,3 +59,36 @@
 
 ## 11. OPIR
 - **Mechanisms**: Physical degradation modeling with inverse operators.
+
+## 12. SANA-SR (2026)
+- **Mechanisms**: Linear DiT, 32x autoencoder compression. Token compression via VAE, not dynamic dropping.
+
+## 13. ATD: Adaptive Token Dictionary (CVPR 2024 / TPAMI)
+- **Mechanisms**: Token Dictionary Cross-Attention, groups tokens based on category. No pixel-level dynamic dropping.
+
+## 14. Continuous Expert Assembly (2026)
+- **Mechanisms**: Token-wise adapter probing for expert residuals. Synthesizes instance-conditioned residuals without dropping tokens.
+
+## 15. Token Cropr (CVPR 2025)
+- **Mechanisms**: Token pruning via auxiliary heads for classification/segmentation. Does not recover dropped information; no pixel-level reconstruction.
+
+## 16. Dyna-ViT (CVPR 2026)
+- **Mechanisms**: Parameter-free pre-encoder pruning based on unsupervised saliency. Drops tokens entirely.
+
+## 17. CPL: Contrastive Prompt Learning (TPAMI)
+- **Mechanisms**: Top-k sparse prompt routing, contrastive regularization. No spatial token dropping.
+
+## 18. SDHDM / UP-ZeroIR (CVPR 2026)
+- **Mechanisms**: Dynamic sampling trajectories in diffusion. No token dropping.
+
+## 19. NanoSD (CVPR 2026)
+- **Mechanisms**: Edge-efficient foundation model, structured pruning and distillation.
+
+## 20. Hi-Lo Prune (CVPR 2026)
+- **Mechanisms**: MLLM token pruning. Transfers information from tokens before removing them via attention-guided merge.
+
+## 21. When Token Pruning Is Worse than Random (CVPR 2026)
+- **Mechanisms**: Highlights vanishing token information in deeper layers, showing heuristics fail later in network.
+
+## 22. DToP
+- **Mechanisms**: Early exit for dense prediction based on token-level difficulty (prediction confidence).
