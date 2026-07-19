@@ -1,0 +1,33 @@
+# Data and large artifacts
+data/
+local_samples/*
+!local_samples/README.md
+checkpoints/
+weights/
+*.ckpt
+*.pth
+*.pt
+*.onnx
+*.engine
+
+# Experiments and caches
+wandb/
+mlruns/
+.cache/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+outputs/
+artifacts/
+
+# Secrets
+.env
+.kaggle/kaggle.json
+*.token
+
+# Environments and OS
+.venv/
+venv/
+.DS_Store
+Thumbs.db

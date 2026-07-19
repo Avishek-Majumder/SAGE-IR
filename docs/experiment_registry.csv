@@ -1,0 +1,1 @@
+run_id,date,git_sha,config,seed,kaggle_notebook_version,dataset_registry_hash,tasks,model_variant,active_experts,train_steps,best_checkpoint,psnr_by_task,ssim_by_task,lpips_by_task,downstream_map,downstream_miou,params,active_params,macs,latency_ms,peak_vram_mb,status,notes

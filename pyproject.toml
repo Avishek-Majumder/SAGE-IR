@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sage-ir"
+version = "0.1.0"
+description = "Semantic-Aligned Gated Experts for All-in-One Image Restoration"
+requires-python = ">=3.10"
+dependencies = [
+  "torch",
+  "torchvision",
+  "numpy",
+  "opencv-python-headless",
+  "Pillow",
+  "PyYAML",
+  "tqdm",
+  "scikit-image",
+  "einops",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-cov", "ruff", "mypy"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
