@@ -1,0 +1,24 @@
+# SAGE-IR Pilot Experiment Configuration
+experiment_name: "learned_risk_pilot"
+model:
+  patch_size: 8
+  embed_dim: 64
+  num_blocks: 4
+retention_ratios:
+  - 1.0
+  - 0.75
+  - 0.50
+  - 0.35
+  - 0.25
+selectors:
+  - dense
+  - random
+  - variance
+  - saliency
+  - learned
+  - oracle
+evaluation:
+  metrics: ["psnr", "ssim", "lpips", "latency", "macs", "memory"]
+  significance_test: "paired_permutation"
+  confidence_interval: "bootstrap_95"
+  multiple_testing_correction: "holm"
