@@ -134,6 +134,8 @@ class PilotRestorer(nn.Module):
                 raise ValueError(f"Selector '{selector_type}' has no valid implementation mapping.")
                 
         # Forward through sparse blocks
+        self.last_active_tokens = topk_idx.shape[1] if topk_idx is not None else N
+        
         for block in self.blocks:
             feat = block(feat, keep_mask=mask, topk_idx=topk_idx, H=H, W=W)
             

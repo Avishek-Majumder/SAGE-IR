@@ -75,8 +75,8 @@ else:
         os.chdir("SAGE-IR")
     
     # Ensure Python path is set
-    sys.path.append(os.path.abspath("src"))
-    sys.path.append(os.path.abspath("."))
+    sys.path.append(os.path.abspath("/kaggle/working/SAGE-IR/src"))
+    sys.path.append(os.path.abspath("/kaggle/working/SAGE-IR"))
 print("Current Working Directory:", os.getcwd())
 """
 
@@ -137,7 +137,10 @@ config = {
     "early_stopping_patience": 10,
     "minimum_improvement": 0.01,
     "batch_size": 4,
-    "learning_rate": 1e-4
+    "learning_rate": 1e-4,
+    "predictor_max_epochs": 10,
+    "predictor_patience": 3,
+    "predictor_min_improvement": 0.001
 }
 """
 
@@ -195,13 +198,19 @@ peak_mem_mb = torch.cuda.max_memory_allocated() / 1024**2 if device == 'cuda' el
 
 # Eval Step
 model.eval()
-val_psnrs = []
-val_ssims = []
+run_a_results = []
+import math
+
 with torch.no_grad():
     # Evaluate 100% and 50% for dense, random, learned
     for sel in ['dense', 'random', 'learned']:
         for ret in [1.0, 0.5]:
             if sel == 'dense' and ret < 1.0: continue
+            
+            if torch.cuda.is_available(): torch.cuda.reset_peak_memory_stats()
+            t_eval_start = time.time()
+            psnrs, ssims = [], []
+            
             for deg_crop, clean_crop, _, _ in val_loader:
                 deg_crop, clean_crop = deg_crop.to(device), clean_crop.to(device)
                 if device == 'cuda':
@@ -210,12 +219,28 @@ with torch.no_grad():
                 else:
                     out = model(deg_crop, selector_type=sel, retention_ratio=ret)
                 mse = F.mse_loss(out, clean_crop).item()
-                val_psnrs.append(10 * torch.log10(1.0 / torch.tensor(mse)).item() if mse > 0 else 100.0)
+                psnrs.append(10 * math.log10(1.0 / mse) if mse > 0 else 100.0)
                 
                 # Real SSIM
                 ssim_val = calculate_ssim(out, clean_crop, window_size=11, size_average=True)
-                val_ssims.append(ssim_val)
+                ssims.append(ssim_val)
                 # Evaluate all patches (no break)
+                
+            latency = (time.time() - t_eval_start) * 1000.0 / len(val_loader)
+            peak_mem = torch.cuda.max_memory_allocated() / 1024**2 if device == 'cuda' else 0
+            
+            run_a_results.append({
+                "selector": f"{sel}-{int(ret*100)}",
+                "mean_psnr": sum(psnrs) / len(psnrs),
+                "mean_ssim": sum(ssims) / len(ssims),
+                "latency_ms": latency,
+                "peak_mem_mb": peak_mem,
+                "sample_count": len(psnrs)
+            })
+
+import pandas as pd
+df_run_a = pd.DataFrame(run_a_results)
+df_run_a.to_csv(f"{OUTPUT_DIR}/run_a_metrics.csv", index=False)
 
 # Checkpoint Resumption Test
 chk_path = f"{CHECKPOINT_DIR}/run_a_test.pth"
@@ -270,25 +295,6 @@ for p1, p2 in zip(model.parameters(), model2.parameters()):
         break
 assert changed, "No parameters changed after resumed step!"
 
-run_a_metrics = {
-    "latency_sec": t1 - t0,
-    "peak_mem_mb": peak_mem_mb,
-    "resumed_epoch": ckpt['epoch'],
-    "eval_psnr": val_psnrs[0],
-    "eval_ssim": val_ssims[0]
-}
-with open(f"{OUTPUT_DIR}/run_a_metrics.json", "w") as f:
-    json.dump(run_a_metrics, f)
-print("Run A Completed Successfully.")
-
-run_a_metrics = {
-    "latency_sec": t1 - t0,
-    "peak_mem_mb": peak_mem_mb,
-    "resumed_epoch": ckpt['epoch'],
-    "eval_psnr": val_psnrs[0]
-}
-with open(f"{OUTPUT_DIR}/run_a_metrics.json", "w") as f:
-    json.dump(run_a_metrics, f)
 print("Run A Completed Successfully.")
 """
 
@@ -383,10 +389,16 @@ for seed in seeds:
     
     # 4. Train learned-risk predictor
     pred_opt = torch.optim.Adam(filter(lambda p: p.requires_grad, model.parameters()), lr=1e-4)
-    model.train()
+    model.eval()
+    model.risk_predictor.train()
+    assert not model.blocks[0].training, "Backbone must remain frozen during predictor training"
     
-    # For speed in generation/smoke, limit predictor epochs to 1
-    for _ in range(1):
+    best_pred_loss = float('inf')
+    pred_patience = 0
+    best_pred_state = None
+    
+    pred_max_epochs = 2 if not torch.cuda.is_available() else config.get("predictor_max_epochs", 10)
+    for _ in range(pred_max_epochs):
         for deg_crop, clean_crop, _, _ in train_loader:
             deg_crop, clean_crop = deg_crop.to(device), clean_crop.to(device)
             pred_opt.zero_grad()
@@ -413,6 +425,30 @@ for seed in seeds:
                 p_loss = loss_fn(predicted_risks, real_oracle_targets)
                 p_loss.backward()
                 pred_opt.step()
+                
+        # Eval predictor
+        model.risk_predictor.eval()
+        val_pred_loss = 0.0
+        with torch.no_grad():
+            for deg_crop, clean_crop, _, _ in val_loader:
+                deg_crop, clean_crop = deg_crop.to(device), clean_crop.to(device)
+                r_map = oracle_generator.generate_risk_map(deg_crop, clean_crop).unsqueeze(0)
+                pred_r = model.risk_predictor(model.patch_embed(deg_crop).flatten(2).transpose(1, 2), 16, 16)
+                val_pred_loss += loss_fn(pred_r, r_map).item()
+        val_pred_loss /= len(val_loader)
+        
+        if val_pred_loss < best_pred_loss - config.get("predictor_min_improvement", 0.001):
+            best_pred_loss = val_pred_loss
+            best_pred_state = copy.deepcopy(model.risk_predictor.state_dict())
+            pred_patience = 0
+        else:
+            pred_patience += 1
+            if pred_patience >= config.get("predictor_patience", 3):
+                break
+        model.risk_predictor.train()
+        
+    if best_pred_state is not None:
+        model.risk_predictor.load_state_dict(best_pred_state)
             
     # 5. Freeze Predictor
     for param in model.risk_predictor.parameters():
@@ -468,12 +504,11 @@ for seed in seeds:
                         var_score = pred_r.var(dim=1).mean().item()
                         collapsed = float((pred_r.var(dim=1) < 1e-5).float().mean().item())
                         
-                        # Spearman approx via correlation
-                        pred_r_flat = pred_r.flatten()
-                        real_r_flat = real_r.flatten()
-                        vx = pred_r_flat - torch.mean(pred_r_flat)
-                        vy = real_r_flat - torch.mean(real_r_flat)
-                        pearson = torch.sum(vx * vy) / (torch.sqrt(torch.sum(vx ** 2)) * torch.sqrt(torch.sum(vy ** 2)) + 1e-6)
+                        # Real Spearman rank correlation
+                        from scipy.stats import spearmanr
+                        pred_r_np = pred_r.flatten().cpu().numpy()
+                        real_r_np = real_r.flatten().cpu().numpy()
+                        spearman_rho, _ = spearmanr(pred_r_np, real_r_np)
                         
                         # top-k overlap
                         k_val = max(1, int(pred_r.shape[1] * ret))
@@ -482,11 +517,13 @@ for seed in seeds:
                         overlap = float(len(set(pred_topk[0].tolist()).intersection(set(real_topk[0].tolist()))) / k_val)
                         
                         retained_mass = real_r.gather(1, pred_topk).sum().item()
+                        total_mass = real_r.sum().item() + 1e-6
+                        normalized_mass = retained_mass / total_mass
                         
                         pred_metrics_list.append({
                             "seed": seed, "retention": ret, "image_id": img_id[0], 
                             "mae": mae, "score_variance": var_score, "collapsed_pct": collapsed,
-                            "spearman_approx": pearson.item(), "topk_overlap": overlap, "retained_oracle_mass": retained_mass
+                            "spearman_rho": spearman_rho, "topk_overlap": overlap, "retained_oracle_mass": normalized_mass
                         })
                         
                     results.append({
@@ -495,22 +532,41 @@ for seed in seeds:
                         "psnr": float(psnr),
                         "ssim": ssim_val,
                         "lpips": float('NaN'),
-                        "active_tokens": int(ret * (deg_crop.shape[2]//8)*(deg_crop.shape[3]//8)),
+                        "active_tokens": getattr(model, 'last_active_tokens', int(ret * (deg_crop.shape[2]//8)*(deg_crop.shape[3]//8))),
                         "latency_ms": latency_ms,
                         "peak_mem_mb": torch.cuda.max_memory_allocated()/1024**2 if device=='cuda' else 0,
                         "analytical_macs": macs
                     })
-
+                        
 df_results = pd.DataFrame(results)
 df_results.to_csv(f"{OUTPUT_DIR}/run_b_results.csv", index=False)
 import json
 with open(f"{OUTPUT_DIR}/predictor_metrics.json", "w") as f:
     json.dump(pred_metrics_list, f)
+
 import matplotlib.pyplot as plt
-plt.figure()
-# dummy plot logic ensuring PNG generation
-df_results.groupby('retention')['psnr'].mean().plot()
-plt.savefig(f"{OUTPUT_DIR}/psnr_vs_retention.png")
+
+plt.figure(figsize=(10,6))
+for sel in df_results['selector'].unique():
+    subset = df_results[df_results['selector'] == sel].groupby('retention')['psnr'].mean().reset_index()
+    plt.plot(subset['retention'], subset['psnr'], label=sel, marker='o')
+plt.title('Quality vs Retention')
+plt.xlabel('Retention')
+plt.ylabel('PSNR')
+plt.legend()
+plt.savefig(f"{OUTPUT_DIR}/quality_vs_retention.png")
+plt.close()
+
+plt.figure(figsize=(10,6))
+for sel in df_results['selector'].unique():
+    subset = df_results[df_results['selector'] == sel].groupby('latency_ms')['psnr'].mean().reset_index()
+    plt.plot(subset['latency_ms'], subset['psnr'], label=sel, marker='o')
+plt.title('Latency vs Quality')
+plt.xlabel('Latency (ms)')
+plt.ylabel('PSNR')
+plt.legend()
+plt.savefig(f"{OUTPUT_DIR}/latency_vs_quality.png")
+plt.close()
 
 print("Run B Completed Successfully.")
 """
@@ -521,11 +577,12 @@ print("Run B Completed Successfully.")
 from scripts.stats_analysis import paired_permutation_test, bootstrap_ci, holm_correction
 from scipy.stats import wilcoxon
 import math
+import pandas as pd
 
 print("Running Statistical Tests on Paired Differences...")
 
 stats_rows = []
-for ret in [0.75, 0.50, 0.25]:
+for ret in [0.75, 0.50, 0.35, 0.25]:
     learned_df = df_results[(df_results['selector'] == 'learned') & (df_results['retention'] == ret)]
     
     for baseline in ['random', 'sobel', 'variance', 'coherence']:
@@ -533,9 +590,11 @@ for ret in [0.75, 0.50, 0.25]:
         merged_df = pd.merge(learned_df, base_df, on=['seed', 'image_id', 'deg_type'], suffixes=('_learned', '_base'))
         
         if len(merged_df) > 0:
-            diffs = merged_df['psnr_learned'].values - merged_df['psnr_base'].values
+            # Aggregate across seeds for each unique image/degradation
+            agg_df = merged_df.groupby(['image_id', 'deg_type'])[['psnr_learned', 'psnr_base']].mean().reset_index()
+            diffs = agg_df['psnr_learned'].values - agg_df['psnr_base'].values
             
-            p_perm = paired_permutation_test(merged_df['psnr_learned'].values, merged_df['psnr_base'].values)
+            p_perm = paired_permutation_test(agg_df['psnr_learned'].values, agg_df['psnr_base'].values)
             stat_w, p_wilc = wilcoxon(diffs) if sum(diffs!=0)>0 else (0, 1.0)
             ci_lower, ci_upper = bootstrap_ci(diffs) # Bootstrapping the DIFFERENCE
             
@@ -575,7 +634,7 @@ for res in [128, 256]:
         if mode == 'compile' and (not hasattr(torch, 'compile') or sys.platform == 'win32'):
             continue
             
-        for ret in [1.0, 0.75, 0.50, 0.25]:
+        for ret in [1.0, 0.75, 0.50, 0.35, 0.25]:
             print(f"Benchmarking Res: {res}, Mode: {mode}, Retention: {ret}")
             if mode == 'compile':
                 import torch._dynamo
@@ -660,27 +719,41 @@ def run_local_smoke_test(nb_path):
     print("Running local CPU smoke execution with nbclient...")
     import nbclient
     from nbclient.exceptions import CellExecutionError
+    import json
     
-    # We will execute the notebook using nbclient but skip cells containing CUDA tests if we have no CUDA locally.
     with open(nb_path, 'r') as f:
         nb = nbf.read(f, as_version=4)
         
     client = nbclient.NotebookClient(nb, timeout=600)
     
-    # Since we might not have Kaggle datasets locally, we mock /kaggle/input if needed, 
-    # but the notebook is designed to fallback.
     try:
-        # Just execute. If device is CPU, it skips CUDA code automatically thanks to device checks.
         client.execute()
         print("Smoke test execution completed successfully.")
+        status = "success"
     except CellExecutionError as e:
         print(f"Smoke test execution failed: {e}")
-        raise e
+        status = "failed"
+        
+    out_nb_path = "notebooks/kaggle/smoke_executed_phase3a.ipynb"
+    with open(out_nb_path, 'w') as f:
+        nbf.write(nb, f)
+        
+    report = {"status": status, "notebook": out_nb_path}
+    with open("notebooks/kaggle/smoke_report.json", "w") as f:
+        json.dump(report, f)
+    
+    if status == "failed":
+        raise RuntimeError("Smoke test failed.")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--commit", default="40charhashmock_valuefornow40charhashpla")
+    parser.add_argument("--commit", default=None)
     args = parser.parse_args()
     
-    nb_path = create_kaggle_notebook(args.commit)
+    commit_hash = args.commit
+    if commit_hash is None:
+        import subprocess
+        commit_hash = subprocess.check_output(["git", "rev-parse", "HEAD"]).decode().strip()
+    
+    nb_path = create_kaggle_notebook(commit_hash)
     run_local_smoke_test(nb_path)
