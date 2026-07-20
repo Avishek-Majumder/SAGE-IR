@@ -61,7 +61,28 @@ if __name__ == "__main__":
     for res in [(64, 64), (128, 128)]:
         x = torch.randn(1, 3, *res, device=device)
         print(f"\n--- Resolution {res} ---")
+        
+        # Eager execution
+        print("\n[Eager Execution]")
         for retention in [1.0, 0.5, 0.25]:
-            print(f"Testing Retention {retention * 100}% (Eager)...")
+            print(f"Testing Retention {retention * 100}%...")
             res_eager = benchmark_mode(model, x, num_runs=50, num_warmup=5, retention=retention)
             print(f"Median: {res_eager['median']:.2f}ms, P95: {res_eager['p95']:.2f}ms, Peak Mem: {res_eager['max_memory_mb']:.2f}MB")
+            
+        # Compiled execution
+        # Compile each retention separately because torch.compile specializes shapes
+        if hasattr(torch, 'compile'):
+            print("\n[Compiled Execution]")
+            for retention in [1.0, 0.5, 0.25]:
+                print(f"Testing Retention {retention * 100}%...")
+                
+                # We create a new compiled object per retention to avoid recompilation cascades
+                # Note: in real deployment, model might have dynamic shapes enabled.
+                compiled_model = torch.compile(model)
+                
+                # Warmup heavily to ensure compilation finishes
+                res_compiled = benchmark_mode(compiled_model, x, num_runs=50, num_warmup=15, retention=retention)
+                print(f"Median: {res_compiled['median']:.2f}ms, P95: {res_compiled['p95']:.2f}ms, Peak Mem: {res_compiled['max_memory_mb']:.2f}MB")
+        else:
+            print("torch.compile not available in this PyTorch version.")
+
