@@ -1,7 +1,7 @@
 import torch
 import torch.nn as nn
 from .predictor import LearnedRiskPredictor
-from .selectors import RandomSelector, LocalVarianceSelector, SobelSaliencySelector, LearnedRiskSelector, OracleRiskSelector
+from .selectors import RandomSelector, LocalVarianceSelector, SobelSaliencySelector, LearnedRiskSelector, OracleRiskSelector, CoherenceSelector
 
 class PixelShuffleDecoder(nn.Module):
     def __init__(self, in_channels, out_channels=3, upscale_factor=8):
@@ -88,7 +88,8 @@ class PilotRestorer(nn.Module):
         self.selectors = {
             'random': RandomSelector(patch_size),
             'variance': LocalVarianceSelector(patch_size),
-            'saliency': SobelSaliencySelector(patch_size),
+            'sobel': SobelSaliencySelector(patch_size),
+            'coherence': CoherenceSelector(patch_size),
             'learned': LearnedRiskSelector(self.risk_predictor, patch_size),
             'oracle': OracleRiskSelector(patch_size)
         }
@@ -118,15 +119,19 @@ class PilotRestorer(nn.Module):
             mask = None
             topk_idx = None
         else:
+            if selector_type not in self.selectors:
+                raise ValueError(f"Unsupported selector '{selector_type}'.")
             selector = self.selectors[selector_type]
             if selector_type == 'learned':
                 mask, topk_idx = selector.get_mask(feat, retention_ratio, H=H, W=W)
             elif selector_type == 'oracle':
                 mask, topk_idx = selector.get_mask(feat, retention_ratio, oracle_scores=oracle_scores)
-            elif selector_type in ['variance', 'saliency']:
+            elif selector_type in ['variance', 'sobel', 'coherence']:
                 mask, topk_idx = selector.get_mask(x, retention_ratio)
-            else: # random
+            elif selector_type == 'random':
                 mask, topk_idx = selector.get_mask(feat, retention_ratio)
+            else:
+                raise ValueError(f"Selector '{selector_type}' has no valid implementation mapping.")
                 
         # Forward through sparse blocks
         for block in self.blocks:

@@ -52,33 +52,80 @@ def calculate_ssim(img1, img2, window_size=11, size_average=True):
 def count_parameters(model):
     return sum(p.numel() for p in model.parameters() if p.requires_grad)
 
-def estimate_macs(model, input_tensor):
-    try:
-        from thop import profile
-        macs, params = profile(model, inputs=(input_tensor, ), verbose=False)
-        return macs
-    except ImportError:
-        # Fallback approximation for the prototype ViT
-        macs = 0
-        return macs
+def estimate_analytical_macs(model, input_tensor, retention_ratio=1.0, selector_type='dense'):
+    B, C_in, ImgH, ImgW = input_tensor.shape
+    P = model.patch_size
+    embed_dim = model.embed_dim
+    num_blocks = len(model.blocks)
+    
+    H, W = ImgH // P, ImgW // P
+    N = H * W
+    K = max(1, int(N * retention_ratio)) if selector_type != 'dense' else N
+    
+    macs = 0
+    # Patch embedding (Conv2d, stride P)
+    macs += N * embed_dim * C_in * (P ** 2)
+    
+    # Predictor
+    if selector_type == 'learned':
+        # feature_proj
+        macs += N * embed_dim * embed_dim
+        # local_context (Depthwise Conv 3x3)
+        macs += N * embed_dim * 9
+        # risk_head
+        macs += N * embed_dim * (embed_dim // 2) + N * (embed_dim // 2) * 1
+    
+    # Top-k / Scatter / Gather (ignoring MACs for data movement/sorting, but can add sorting estimate)
+    if selector_type != 'dense' and retention_ratio < 1.0:
+        macs += N * math.log2(N + 1e-5) # rough estimate for sorting
+    
+    # Sparse blocks
+    for _ in range(num_blocks):
+        # QKV
+        macs += 3 * K * (embed_dim ** 2)
+        # Attn matrix
+        macs += 2 * (K ** 2) * embed_dim
+        # Out proj
+        macs += K * (embed_dim ** 2)
+        # MLP (embed_dim -> 4*embed_dim -> embed_dim)
+        macs += 8 * K * (embed_dim ** 2)
+        # Reconstruct conv (Dense)
+        if selector_type != 'dense' and retention_ratio < 1.0:
+            macs += N * (embed_dim ** 2) * 9
+            
+    # Output projection (PixelShuffleDecoder conv)
+    macs += N * (3 * (P ** 2)) * embed_dim * 9
+    
+    return macs * B
 
 def measure_latency(model, input_tensor, num_runs=50, num_warmup=10):
-    # GPU warm-up
     model.eval()
-    with torch.no_grad():
-        for _ in range(num_warmup):
-            _ = model(input_tensor)
-            if torch.cuda.is_available():
-                torch.cuda.synchronize()
-    
-    # Synchronized timing
-    start_time = time.time()
-    with torch.no_grad():
-        for _ in range(num_runs):
-            _ = model(input_tensor)
-            if torch.cuda.is_available():
-                torch.cuda.synchronize()
-    end_time = time.time()
-    
-    avg_latency = (end_time - start_time) / num_runs
-    return avg_latency * 1000  # Return in milliseconds
+    if torch.cuda.is_available():
+        start_event = torch.cuda.Event(enable_timing=True)
+        end_event = torch.cuda.Event(enable_timing=True)
+        
+        with torch.no_grad():
+            for _ in range(num_warmup):
+                _ = model(input_tensor)
+            torch.cuda.synchronize()
+            
+            start_event.record()
+            for _ in range(num_runs):
+                _ = model(input_tensor)
+            end_event.record()
+            torch.cuda.synchronize()
+            
+        avg_latency = start_event.elapsed_time(end_event) / num_runs
+        return avg_latency # elapsed_time is already in milliseconds
+    else:
+        with torch.no_grad():
+            for _ in range(num_warmup):
+                _ = model(input_tensor)
+                
+            start_time = time.time()
+            for _ in range(num_runs):
+                _ = model(input_tensor)
+            end_time = time.time()
+            
+        avg_latency = (end_time - start_time) / num_runs
+        return avg_latency * 1000  # Return in milliseconds

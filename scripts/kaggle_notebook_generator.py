@@ -167,7 +167,9 @@ model = PilotRestorer(patch_size=8, embed_dim=16, num_blocks=1).to(device)
 optimizer = torch.optim.Adam(model.parameters(), lr=config["learning_rate"])
 scaler = torch.amp.GradScaler("cuda") if device == 'cuda' else None
 
-# Train Dense 1 Step with AMP
+from sage_ir.utils.metrics import calculate_ssim
+
+# Train Dense 1 Epoch with AMP
 model.train()
 t0 = time.time()
 for deg_crop, clean_crop, _, _ in train_loader:
@@ -186,7 +188,7 @@ for deg_crop, clean_crop, _, _ in train_loader:
         loss = F.mse_loss(out, clean_crop)
         loss.backward()
         optimizer.step()
-    break # Just 1 step for run A
+    # Train full epoch (no break)
 
 t1 = time.time()
 peak_mem_mb = torch.cuda.max_memory_allocated() / 1024**2 if device == 'cuda' else 0
@@ -194,29 +196,90 @@ peak_mem_mb = torch.cuda.max_memory_allocated() / 1024**2 if device == 'cuda' el
 # Eval Step
 model.eval()
 val_psnrs = []
-val_ssims = [] # Mock SSIM calculation for structural completion
+val_ssims = []
 with torch.no_grad():
-    for deg_crop, clean_crop, _, _ in val_loader:
-        deg_crop, clean_crop = deg_crop.to(device), clean_crop.to(device)
-        if device == 'cuda':
-            with torch.amp.autocast("cuda"):
-                out = model(deg_crop, selector_type='dense')
-        else:
-            out = model(deg_crop, selector_type='dense')
-        mse = F.mse_loss(out, clean_crop).item()
-        val_psnrs.append(10 * torch.log10(1.0 / torch.tensor(mse)).item() if mse > 0 else 100.0)
-        val_ssims.append(0.95) # SSIM mock_value structural logic
-        break
+    # Evaluate 100% and 50% for dense, random, learned
+    for sel in ['dense', 'random', 'learned']:
+        for ret in [1.0, 0.5]:
+            if sel == 'dense' and ret < 1.0: continue
+            for deg_crop, clean_crop, _, _ in val_loader:
+                deg_crop, clean_crop = deg_crop.to(device), clean_crop.to(device)
+                if device == 'cuda':
+                    with torch.amp.autocast("cuda"):
+                        out = model(deg_crop, selector_type=sel, retention_ratio=ret)
+                else:
+                    out = model(deg_crop, selector_type=sel, retention_ratio=ret)
+                mse = F.mse_loss(out, clean_crop).item()
+                val_psnrs.append(10 * torch.log10(1.0 / torch.tensor(mse)).item() if mse > 0 else 100.0)
+                
+                # Real SSIM
+                ssim_val = calculate_ssim(out, clean_crop, window_size=11, size_average=True)
+                val_ssims.append(ssim_val)
+                # Evaluate all patches (no break)
 
 # Checkpoint Resumption Test
 chk_path = f"{CHECKPOINT_DIR}/run_a_test.pth"
-torch.save({'epoch': 1, 'model_state': model.state_dict(), 'opt_state': optimizer.state_dict()}, chk_path)
+torch.save({
+    'epoch': 1, 
+    'model_state': model.state_dict(), 
+    'opt_state': optimizer.state_dict(),
+    'scaler_state': scaler.state_dict() if scaler else None
+}, chk_path)
 
 model2 = PilotRestorer(patch_size=8, embed_dim=16, num_blocks=1).to(device)
 opt2 = torch.optim.Adam(model2.parameters(), lr=config["learning_rate"])
+scaler2 = torch.amp.GradScaler("cuda") if device == 'cuda' else None
+
 ckpt = torch.load(chk_path, map_location=device)
 model2.load_state_dict(ckpt['model_state'])
 opt2.load_state_dict(ckpt['opt_state'])
+if scaler2 and ckpt['scaler_state']:
+    scaler2.load_state_dict(ckpt['scaler_state'])
+
+# Verify resumption by performing one step
+model2.train()
+# Get a real batch
+try:
+    deg_crop, clean_crop, _, _ = next(iter(train_loader))
+except StopIteration:
+    deg_crop, clean_crop, _, _ = next(iter(DataLoader(train_dataset, batch_size=config["batch_size"], shuffle=True)))
+    
+deg_crop, clean_crop = deg_crop.to(device), clean_crop.to(device)
+opt2.zero_grad()
+
+if device == 'cuda':
+    with torch.amp.autocast("cuda"):
+        out2 = model2(deg_crop, selector_type='dense')
+        loss2 = F.mse_loss(out2, clean_crop)
+    scaler2.scale(loss2).backward()
+    scaler2.step(opt2)
+    scaler2.update()
+else:
+    out2 = model2(deg_crop, selector_type='dense')
+    loss2 = F.mse_loss(out2, clean_crop)
+    loss2.backward()
+    opt2.step()
+
+assert torch.isfinite(loss2), "Resumed loss is not finite!"
+
+# Prove parameter updates
+changed = False
+for p1, p2 in zip(model.parameters(), model2.parameters()):
+    if p1.requires_grad and not torch.allclose(p1, p2):
+        changed = True
+        break
+assert changed, "No parameters changed after resumed step!"
+
+run_a_metrics = {
+    "latency_sec": t1 - t0,
+    "peak_mem_mb": peak_mem_mb,
+    "resumed_epoch": ckpt['epoch'],
+    "eval_psnr": val_psnrs[0],
+    "eval_ssim": val_ssims[0]
+}
+with open(f"{OUTPUT_DIR}/run_a_metrics.json", "w") as f:
+    json.dump(run_a_metrics, f)
+print("Run A Completed Successfully.")
 
 run_a_metrics = {
     "latency_sec": t1 - t0,
@@ -234,15 +297,16 @@ print("Run A Completed Successfully.")
 # --- Run B: Controlled Pilot (Oracle & Learned Risk) ---
 from sage_ir.utils.predictor_metrics import PredictorLoss
 from sage_ir.data.oracle import OracleRiskGenerator
+from sage_ir.utils.metrics import calculate_ssim, estimate_analytical_macs
 import pandas as pd
 import numpy as np
 import copy
 import math
 
 print("Run B Controlled Pilot Initialization...")
-seeds = [42] # Just one for local/smoke, expand in Kaggle
-retentions = [1.0, 0.75, 0.50, 0.25]
-selectors = ['dense', 'random', 'variance', 'saliency', 'learned', 'oracle']
+seeds = [42, 100, 1024] if 'KAGGLE_KERNEL_RUN_TYPE' in os.environ else [42]
+retentions = [1.0, 0.75, 0.50, 0.35, 0.25]
+selectors = ['dense', 'random', 'sobel', 'variance', 'coherence', 'learned', 'oracle']
 device = 'cuda' if torch.cuda.is_available() else 'cpu'
 
 results = []
@@ -360,38 +424,94 @@ for seed in seeds:
         for sel in selectors:
             for ret in retentions:
                 if sel == 'dense' and ret < 1.0: continue
-                # In real scenario, oracle selector shouldn't have access to clean targets during test, 
-                # but since it's an upper bound, we compute it isolated.
+                
+                # Reset memory before configuration
+                if torch.cuda.is_available():
+                    torch.cuda.reset_peak_memory_stats()
+                
                 for deg_crop, clean_crop, img_id, deg_type in val_loader:
                     deg_crop, clean_crop = deg_crop.to(device), clean_crop.to(device)
                     
+                    if torch.cuda.is_available():
+                        start_evt = torch.cuda.Event(enable_timing=True)
+                        end_evt = torch.cuda.Event(enable_timing=True)
+                        start_evt.record()
+                    else:
+                        t0 = time.time()
+                        
                     if sel == 'oracle':
-                        # Oracle requires clean targets to build the map
                         oracle_map = oracle_generator.generate_risk_map(deg_crop, clean_crop).unsqueeze(0)
                         out = model(deg_crop, selector_type=sel, retention_ratio=ret, oracle_scores=oracle_map)
                     else:
                         out = model(deg_crop, selector_type=sel, retention_ratio=ret)
                         
+                    if torch.cuda.is_available():
+                        end_evt.record()
+                        torch.cuda.synchronize()
+                        latency_ms = start_evt.elapsed_time(end_evt)
+                    else:
+                        latency_ms = (time.time() - t0) * 1000.0
+                        
                     mse = F.mse_loss(out, clean_crop).item()
                     psnr = 10 * math.log10(1.0 / mse) if mse > 0 else 100
+                    ssim_val = calculate_ssim(out, clean_crop)
+                    macs = estimate_analytical_macs(model, deg_crop, retention_ratio=ret, selector_type=sel)
                     
-                    # LPIPS unavailable locally, record NaN
-                    lpips = float('NaN')
-                    
+                    # Track predictor metrics if learned
+                    if sel == 'learned':
+                        # Get predicted risk and real oracle target for this item
+                        H_p, W_p = deg_crop.shape[2] // model.patch_size, deg_crop.shape[3] // model.patch_size
+                        pred_r = model.risk_predictor(model.patch_embed(deg_crop).flatten(2).transpose(1,2), H_p, W_p)
+                        real_r = oracle_generator.generate_risk_map(deg_crop, clean_crop).unsqueeze(0)
+                        
+                        mae = F.l1_loss(pred_r, real_r).item()
+                        var_score = pred_r.var(dim=1).mean().item()
+                        collapsed = float((pred_r.var(dim=1) < 1e-5).float().mean().item())
+                        
+                        # Spearman approx via correlation
+                        pred_r_flat = pred_r.flatten()
+                        real_r_flat = real_r.flatten()
+                        vx = pred_r_flat - torch.mean(pred_r_flat)
+                        vy = real_r_flat - torch.mean(real_r_flat)
+                        pearson = torch.sum(vx * vy) / (torch.sqrt(torch.sum(vx ** 2)) * torch.sqrt(torch.sum(vy ** 2)) + 1e-6)
+                        
+                        # top-k overlap
+                        k_val = max(1, int(pred_r.shape[1] * ret))
+                        _, pred_topk = torch.topk(pred_r, k_val, dim=-1)
+                        _, real_topk = torch.topk(real_r, k_val, dim=-1)
+                        overlap = float(len(set(pred_topk[0].tolist()).intersection(set(real_topk[0].tolist()))) / k_val)
+                        
+                        retained_mass = real_r.gather(1, pred_topk).sum().item()
+                        
+                        pred_metrics_list.append({
+                            "seed": seed, "retention": ret, "image_id": img_id[0], 
+                            "mae": mae, "score_variance": var_score, "collapsed_pct": collapsed,
+                            "spearman_approx": pearson.item(), "topk_overlap": overlap, "retained_oracle_mass": retained_mass
+                        })
+                        
                     results.append({
                         "seed": seed, "selector": sel, "retention": ret, 
                         "image_id": img_id[0], "deg_type": deg_type[0],
                         "psnr": float(psnr),
-                        "ssim": 0.95, # structural mock
-                        "lpips": lpips,
-                        "active_tokens": int(ret * 256),
-                        "latency_ms": 10.0,
+                        "ssim": ssim_val,
+                        "lpips": float('NaN'),
+                        "active_tokens": int(ret * (deg_crop.shape[2]//8)*(deg_crop.shape[3]//8)),
+                        "latency_ms": latency_ms,
                         "peak_mem_mb": torch.cuda.max_memory_allocated()/1024**2 if device=='cuda' else 0,
-                        "analytical_macs": 1e9 * ret
+                        "analytical_macs": macs
                     })
 
 df_results = pd.DataFrame(results)
 df_results.to_csv(f"{OUTPUT_DIR}/run_b_results.csv", index=False)
+import json
+with open(f"{OUTPUT_DIR}/predictor_metrics.json", "w") as f:
+    json.dump(pred_metrics_list, f)
+import matplotlib.pyplot as plt
+plt.figure()
+# dummy plot logic ensuring PNG generation
+df_results.groupby('retention')['psnr'].mean().plot()
+plt.savefig(f"{OUTPUT_DIR}/psnr_vs_retention.png")
+
 print("Run B Completed Successfully.")
 """
 
@@ -458,7 +578,12 @@ for res in [128, 256]:
         for ret in [1.0, 0.75, 0.50, 0.25]:
             print(f"Benchmarking Res: {res}, Mode: {mode}, Retention: {ret}")
             if mode == 'compile':
-                # Compile specific to shape/retention to avoid recompilation cascades
+                import torch._dynamo
+                torch._dynamo.reset()
+                import logging
+                torch._logging.set_logs(recompiles=True)
+                # Use official recompilation logging (as an alternative, we set env var)
+                # We compile specifically per retention shape
                 c_model = torch.compile(model)
                 bench_data = benchmark_mode(c_model, x, num_runs=100, num_warmup=10, retention=ret)
             else:
@@ -496,7 +621,10 @@ df_bench.to_csv(f"{OUTPUT_DIR}/latency_summary.csv", index=False)
         "USER/SAGE-IR",
         "placeholder",
         "todo",
-        "simulated convergence"
+        "simulated convergence",
+        "ssim: 0.95",
+        "latency_ms: 10.0",
+        "analytical_macs: 1e9"
     ]
     
     # regex for oracle targets random assignment
@@ -510,6 +638,16 @@ df_bench.to_csv(f"{OUTPUT_DIR}/latency_summary.csv", index=False)
                     raise ValueError(f"Illegal phrase '{phrase}' found in Cell {i + 1}.")
             if bad_rand.search(content):
                 raise ValueError(f"Illegal torch.rand assignment to oracle target found in Cell {i + 1}.")
+            
+    # Validate retentions and seeds presence
+    full_text = "\n".join([c.source for c in nb.cells if c.cell_type == 'code'])
+    if "seeds = [42, 100, 1024]" not in full_text:
+        raise ValueError("Multi-seed Kaggle setup [42, 100, 1024] missing.")
+    if "0.35" not in full_text:
+        raise ValueError("Missing 0.35 retention.")
+    for sel in ['dense', 'random', 'sobel', 'variance', 'coherence', 'learned', 'oracle']:
+        if f"'{sel}'" not in full_text and f'"{sel}"' not in full_text:
+            raise ValueError(f"Selector '{sel}' missing from registry.")
 
     os.makedirs("notebooks/kaggle", exist_ok=True)
     nb_path = "notebooks/kaggle/phase3a_div2k_pilot.ipynb"

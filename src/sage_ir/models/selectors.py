@@ -104,3 +104,34 @@ class LearnedRiskSelector(TokenSelector):
         mask = torch.zeros(B, N, dtype=torch.bool, device=features.device)
         mask.scatter_(1, topk_idx, True)
         return mask, topk_idx
+
+class CoherenceSelector(TokenSelector):
+    def get_mask(self, x, retention_ratio, **kwargs):
+        B, C, H, W = x.shape
+        N = (H // self.patch_size) * (W // self.patch_size)
+        
+        gray = x.mean(dim=1, keepdim=True)
+        sobel_x = torch.tensor([[-1., 0., 1.], [-2., 0., 2.], [-1., 0., 1.]], device=x.device).view(1, 1, 3, 3)
+        sobel_y = torch.tensor([[-1., -2., -1.], [0., 0., 0.], [1., 2., 1.]], device=x.device).view(1, 1, 3, 3)
+        
+        grad_x = F.conv2d(gray, sobel_x, padding=1)
+        grad_y = F.conv2d(gray, sobel_y, padding=1)
+        
+        J11 = grad_x ** 2
+        J22 = grad_y ** 2
+        J12 = grad_x * grad_y
+        
+        # Smooth over patch
+        S11 = F.avg_pool2d(J11, self.patch_size, stride=self.patch_size)
+        S22 = F.avg_pool2d(J22, self.patch_size, stride=self.patch_size)
+        S12 = F.avg_pool2d(J12, self.patch_size, stride=self.patch_size)
+        
+        # Coherence measure: (lambda1 - lambda2)^2 = (S11 - S22)^2 + 4 * S12^2
+        coherence = ((S11 - S22)**2 + 4 * S12**2).view(B, N)
+        
+        k = max(1, int(N * retention_ratio))
+        _, topk_idx = torch.topk(coherence, k, dim=-1)
+        topk_idx, _ = torch.sort(topk_idx, dim=-1)
+        mask = torch.zeros(B, N, dtype=torch.bool, device=x.device)
+        mask.scatter_(1, topk_idx, True)
+        return mask, topk_idx
