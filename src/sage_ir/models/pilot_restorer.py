@@ -93,7 +93,7 @@ class PilotRestorer(nn.Module):
             'oracle': OracleRiskSelector(patch_size)
         }
 
-    def forward(self, x, selector_type='dense', retention_ratio=1.0, oracle_scores=None):
+    def forward(self, x, selector_type='dense', retention_ratio=1.0, oracle_scores=None, manual_mask=None):
         B, C, ImgH, ImgW = x.shape
         H, W = ImgH // self.patch_size, ImgW // self.patch_size
         N = H * W
@@ -102,7 +102,19 @@ class PilotRestorer(nn.Module):
         feat = feat_2d.flatten(2).transpose(1, 2) # [B, N, embed_dim]
         
         # Determine mask
-        if selector_type == 'dense' or retention_ratio == 1.0:
+        if manual_mask is not None:
+            mask = manual_mask
+            # Construct topk_idx from manual_mask. mask is [B, N] bool.
+            # Convert to indices
+            topk_idx_list = []
+            for b in range(B):
+                idx = mask[b].nonzero(as_tuple=True)[0]
+                topk_idx_list.append(idx)
+            # Ensure all batches have same number of retained tokens
+            # For Oracle generation B=1 anyway.
+            K = topk_idx_list[0].shape[0]
+            topk_idx = torch.stack(topk_idx_list)
+        elif selector_type == 'dense' or retention_ratio == 1.0:
             mask = None
             topk_idx = None
         else:
