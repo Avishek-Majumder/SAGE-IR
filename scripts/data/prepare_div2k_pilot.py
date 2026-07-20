@@ -89,28 +89,37 @@ def apply_mixed(img):
     return img
 
 class DIV2KPilotDataset(torch.utils.data.Dataset):
-    def __init__(self, image_ids, crop_size=128, split='train'):
+    def __init__(self, image_ids, data_dir=None, crop_size=128, split='train'):
         self.image_ids = image_ids
         self.crop_size = crop_size
         self.split = split
-        # We would typically load actual images here.
-        # For the script simulation locally without the dataset, we will just yield dummy tensors
-        # The Kaggle notebook will point this to actual DIV2K folder.
+        self.data_dir = data_dir
         
     def __len__(self):
-        # We sample multiple crops per image during training
+        # Sample multiple crops per image during training
         return len(self.image_ids) * (4 if self.split == 'train' else 1)
         
     def __getitem__(self, idx):
-        # Determine image ID
         img_id = self.image_ids[idx % len(self.image_ids)]
         
-        # In actual usage:
-        # img = read_image(f"DIV2K_train_HR/{img_id}.png")
-        # img = random_crop(img, self.crop_size)
-        
-        # Simulated clean crop
-        clean_crop = torch.rand(3, self.crop_size, self.crop_size)
+        if self.data_dir and os.path.exists(self.data_dir):
+            import torchvision.io as io
+            import torchvision.transforms.functional as TF
+            # Official DIV2K HR images are .png
+            img_path = os.path.join(self.data_dir, f"{img_id}.png")
+            img = io.read_image(img_path).float() / 255.0
+            
+            # Random Crop
+            _, h, w = img.shape
+            if h > self.crop_size and w > self.crop_size:
+                top = random.randint(0, h - self.crop_size)
+                left = random.randint(0, w - self.crop_size)
+                clean_crop = TF.crop(img, top, left, self.crop_size, self.crop_size)
+            else:
+                clean_crop = TF.resize(img, [self.crop_size, self.crop_size])
+        else:
+            # Fallback to random tensor if data_dir is invalid or missing (for local testing only)
+            clean_crop = torch.rand(3, self.crop_size, self.crop_size)
         
         # Select degradation
         degradations = ['noise', 'blur', 'lowlight', 'jpeg', 'mixed']
