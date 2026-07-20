@@ -1,0 +1,114 @@
+{
+  "0010": {
+    "crop_top": 1309,
+    "crop_left": 228,
+    "deg_type": "noise",
+    "severity": 0.7441349947622345,
+    "seed": 42
+  },
+  "0014": {
+    "crop_top": 1384,
+    "crop_left": 1371,
+    "deg_type": "blur",
+    "severity": 0.19807762368748544,
+    "seed": 1039
+  },
+  "0051": {
+    "crop_top": 1797,
+    "crop_left": 1889,
+    "deg_type": "noise",
+    "severity": 0.6025759806863064,
+    "seed": 2036
+  },
+  "0075": {
+    "crop_top": 1644,
+    "crop_left": 1464,
+    "deg_type": "mixed",
+    "severity": 0.41346590408294603,
+    "seed": 3033
+  },
+  "0093": {
+    "crop_top": 1859,
+    "crop_left": 1732,
+    "deg_type": "jpeg",
+    "severity": 0.8139660166847956,
+    "seed": 4030
+  },
+  "0173": {
+    "crop_top": 274,
+    "crop_left": 666,
+    "deg_type": "lowlight",
+    "severity": 0.07008194644607318,
+    "seed": 5027
+  },
+  "0175": {
+    "crop_top": 418,
+    "crop_left": 305,
+    "deg_type": "blur",
+    "severity": 0.4468352331137515,
+    "seed": 6024
+  },
+  "0181": {
+    "crop_top": 911,
+    "crop_left": 724,
+    "deg_type": "mixed",
+    "severity": 0.1315060410129244,
+    "seed": 7021
+  },
+  "0358": {
+    "crop_top": 70,
+    "crop_left": 812,
+    "deg_type": "blur",
+    "severity": 0.5744505610583069,
+    "seed": 8018
+  },
+  "0403": {
+    "crop_top": 1319,
+    "crop_left": 1654,
+    "deg_type": "noise",
+    "severity": 0.30515041600681575,
+    "seed": 9015
+  },
+  "0452": {
+    "crop_top": 932,
+    "crop_left": 783,
+    "deg_type": "noise",
+    "severity": 0.7977395251945596,
+    "seed": 10012
+  },
+  "0464": {
+    "crop_top": 243,
+    "crop_left": 502,
+    "deg_type": "lowlight",
+    "severity": 0.5900190448449617,
+    "seed": 11009
+  },
+  "0540": {
+    "crop_top": 1310,
+    "crop_left": 1529,
+    "deg_type": "noise",
+    "severity": 0.4120348287934356,
+    "seed": 12006
+  },
+  "0667": {
+    "crop_top": 574,
+    "crop_left": 1391,
+    "deg_type": "blur",
+    "severity": 0.9801621960379127,
+    "seed": 13003
+  },
+  "0739": {
+    "crop_top": 276,
+    "crop_left": 1764,
+    "deg_type": "blur",
+    "severity": 0.2009763372600716,
+    "seed": 14000
+  },
+  "0770": {
+    "crop_top": 1759,
+    "crop_left": 483,
+    "deg_type": "mixed",
+    "severity": 0.23639478962021002,
+    "seed": 14997
+  }
+}

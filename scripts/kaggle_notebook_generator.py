@@ -56,9 +56,10 @@ if 'KAGGLE_KERNEL_RUN_TYPE' not in os.environ:
     sys.path.append(os.path.abspath("src"))
     sys.path.append(os.path.abspath("."))
 else:
-    if not os.path.exists("SAGE-IR"):
+    if not os.path.exists("/kaggle/working/SAGE-IR"):
         try:
             print("Attempting to clone from GitHub...")
+            os.chdir("/kaggle/working")
             subprocess.check_call(["git", "clone", repo_url])
             os.chdir("SAGE-IR")
             subprocess.check_call(["git", "checkout", commit_hash])
@@ -72,7 +73,7 @@ else:
             else:
                 raise RuntimeError("Fallback repository not found.")
     else:
-        os.chdir("SAGE-IR")
+        os.chdir("/kaggle/working/SAGE-IR")
     
     # Ensure Python path is set
     sys.path.append(os.path.abspath("/kaggle/working/SAGE-IR/src"))
@@ -120,6 +121,14 @@ assert train_hash == "d93ea8b9e374f04b508ae6341ad5a526a37a0be801a1d09e4325444181
 assert val_hash == "6e7f39bac048861c188d1535bd0394095e2b83a4539641c5e2696c204be80f8f", f"Val hash mismatch! {val_hash}"
 print(f"Full Train Hash: {train_hash}")
 print(f"Full Val Hash: {val_hash}")
+
+import shutil
+os.makedirs("/kaggle/working/outputs", exist_ok=True)
+if os.path.exists("manifests/div2k_pilot_val_degradations.json"):
+    shutil.copy("manifests/div2k_pilot_val_degradations.json", "/kaggle/working/outputs/validation_degradation_manifest.json")
+
+with open("/kaggle/working/outputs/manifest_hashes.json", "w") as f:
+    json.dump({"train_hash": train_hash, "val_hash": val_hash}, f)
 """
 
     # Cell 3: Configuration and Output Dirs
@@ -130,6 +139,34 @@ CHECKPOINT_DIR = "/kaggle/working/checkpoints"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 os.makedirs(CHECKPOINT_DIR, exist_ok=True)
 print(f"Outputs will be saved to {OUTPUT_DIR}")
+
+import random
+import numpy as np
+import torch
+import sys
+
+def seed_everything(seed=42):
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+    os.environ["PYTHONHASHSEED"] = str(seed)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+
+def seed_worker(worker_id):
+    worker_seed = torch.initial_seed() % 2**32
+    np.random.seed(worker_seed)
+    random.seed(worker_seed)
+
+env_info = {
+    "python": sys.version,
+    "pytorch": torch.__version__,
+    "cuda_available": torch.cuda.is_available()
+}
+with open(f"{OUTPUT_DIR}/environment.json", "w") as f:
+    json.dump(env_info, f)
 
 # Explicit reproducible rules
 config = {
@@ -161,7 +198,11 @@ device = 'cuda' if torch.cuda.is_available() else 'cpu'
 train_dataset = DIV2KPilotDataset(train_ids[:32], data_dir=div2k_dir, crop_size=128, split='train')
 val_dataset = DIV2KPilotDataset(val_ids[:16], data_dir=div2k_dir, crop_size=128, split='val')
 
-train_loader = DataLoader(train_dataset, batch_size=config["batch_size"], shuffle=True)
+g = torch.Generator()
+g.manual_seed(42)
+train_loader = DataLoader(train_dataset, batch_size=config["batch_size"], shuffle=True, worker_init_fn=seed_worker, generator=g)
+seed_everything(42)
+
 val_loader = DataLoader(val_dataset, batch_size=1, shuffle=False)
 
 # 2. Run initialization
@@ -175,7 +216,7 @@ from sage_ir.utils.metrics import calculate_ssim
 # Train Dense 1 Epoch with AMP
 model.train()
 t0 = time.time()
-for deg_crop, clean_crop, _, _ in train_loader:
+for deg_crop, clean_crop, img_id, metadata in train_loader:
     deg_crop, clean_crop = deg_crop.to(device), clean_crop.to(device)
     optimizer.zero_grad()
     
@@ -207,11 +248,17 @@ with torch.no_grad():
         for ret in [1.0, 0.5]:
             if sel == 'dense' and ret < 1.0: continue
             
-            if torch.cuda.is_available(): torch.cuda.reset_peak_memory_stats()
-            t_eval_start = time.time()
+            if torch.cuda.is_available(): 
+                torch.cuda.reset_peak_memory_stats()
+                start_evt = torch.cuda.Event(enable_timing=True)
+                end_evt = torch.cuda.Event(enable_timing=True)
+                start_evt.record()
+            else:
+                t_eval_start = time.time()
+            
             psnrs, ssims = [], []
             
-            for deg_crop, clean_crop, _, _ in val_loader:
+            for deg_crop, clean_crop, img_id, metadata in val_loader:
                 deg_crop, clean_crop = deg_crop.to(device), clean_crop.to(device)
                 if device == 'cuda':
                     with torch.amp.autocast("cuda"):
@@ -226,7 +273,12 @@ with torch.no_grad():
                 ssims.append(ssim_val)
                 # Evaluate all patches (no break)
                 
-            latency = (time.time() - t_eval_start) * 1000.0 / len(val_loader)
+            if torch.cuda.is_available():
+                end_evt.record()
+                torch.cuda.synchronize()
+                latency = start_evt.elapsed_time(end_evt) / len(val_loader)
+            else:
+                latency = (time.time() - t_eval_start) * 1000.0 / len(val_loader)
             peak_mem = torch.cuda.max_memory_allocated() / 1024**2 if device == 'cuda' else 0
             
             run_a_results.append({
@@ -319,9 +371,14 @@ results = []
 pred_metrics_list = []
 loss_fn = PredictorLoss()
 
+pred_train_ids = train_ids[:-8]
+pred_val_ids = train_ids[-8:]
+pred_train_dataset = DIV2KPilotDataset(pred_train_ids, data_dir=div2k_dir, crop_size=128, split='train')
+pred_val_dataset = DIV2KPilotDataset(pred_val_ids, data_dir=div2k_dir, crop_size=128, split='val')
+
 for seed in seeds:
     print(f"\\n=== Testing Seed {seed} ===")
-    torch.manual_seed(seed)
+    seed_everything(seed)
     model = PilotRestorer(patch_size=8, embed_dim=16, num_blocks=1).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=config["learning_rate"])
     scaler = torch.amp.GradScaler("cuda") if device == 'cuda' else None
@@ -335,7 +392,7 @@ for seed in seeds:
     max_e = 2 if not torch.cuda.is_available() else config["max_epochs"]
     for epoch in range(max_e):
         model.train()
-        for deg_crop, clean_crop, _, _ in train_loader:
+        for deg_crop, clean_crop, img_id, metadata in train_loader:
             deg_crop, clean_crop = deg_crop.to(device), clean_crop.to(device)
             optimizer.zero_grad()
             if device == 'cuda':
@@ -355,7 +412,7 @@ for seed in seeds:
         model.eval()
         val_psnr = 0.0
         with torch.no_grad():
-            for deg_crop, clean_crop, _, _ in val_loader:
+            for deg_crop, clean_crop, img_id, metadata in val_loader:
                 deg_crop, clean_crop = deg_crop.to(device), clean_crop.to(device)
                 if device == 'cuda':
                     with torch.amp.autocast("cuda"):
@@ -391,15 +448,20 @@ for seed in seeds:
     pred_opt = torch.optim.Adam(filter(lambda p: p.requires_grad, model.parameters()), lr=1e-4)
     model.eval()
     model.risk_predictor.train()
-    assert not model.blocks[0].training, "Backbone must remain frozen during predictor training"
+    assert not any(m.training for name, m in model.named_modules() if 'predictor' not in name), "Non-predictor modules must remain in eval mode"
     
     best_pred_loss = float('inf')
     pred_patience = 0
     best_pred_state = None
     
+    g = torch.Generator()
+    g.manual_seed(seed)
+    pred_train_loader = DataLoader(pred_train_dataset, batch_size=config["batch_size"], shuffle=True, worker_init_fn=seed_worker, generator=g)
+    pred_val_loader = DataLoader(pred_val_dataset, batch_size=config["batch_size"], shuffle=False)
+    
     pred_max_epochs = 2 if not torch.cuda.is_available() else config.get("predictor_max_epochs", 10)
     for _ in range(pred_max_epochs):
-        for deg_crop, clean_crop, _, _ in train_loader:
+        for deg_crop, clean_crop, img_id, metadata in pred_train_loader:
             deg_crop, clean_crop = deg_crop.to(device), clean_crop.to(device)
             pred_opt.zero_grad()
             
@@ -430,11 +492,19 @@ for seed in seeds:
         model.risk_predictor.eval()
         val_pred_loss = 0.0
         with torch.no_grad():
-            for deg_crop, clean_crop, _, _ in val_loader:
+            for deg_crop, clean_crop, img_id, metadata in pred_val_loader:
                 deg_crop, clean_crop = deg_crop.to(device), clean_crop.to(device)
-                r_map = oracle_generator.generate_risk_map(deg_crop, clean_crop).unsqueeze(0)
+                
+                real_oracle_targets = []
+                for b in range(deg_crop.size(0)):
+                    d_c = deg_crop[b:b+1]
+                    c_c = clean_crop[b:b+1]
+                    r_map = oracle_generator.generate_risk_map(d_c, c_c)
+                    real_oracle_targets.append(r_map)
+                r_map_batch = torch.stack(real_oracle_targets)
+                
                 pred_r = model.risk_predictor(model.patch_embed(deg_crop).flatten(2).transpose(1, 2), 16, 16)
-                val_pred_loss += loss_fn(pred_r, r_map).item()
+                val_pred_loss += loss_fn(pred_r, r_map_batch).item()
         val_pred_loss /= len(val_loader)
         
         if val_pred_loss < best_pred_loss - config.get("predictor_min_improvement", 0.001):
@@ -456,6 +526,8 @@ for seed in seeds:
         
     # 6. Evaluate all selectors
     model.eval()
+    assert not any(m.training for m in model.modules()), "All modules must be in eval mode for validation"
+    val_batches = list(val_loader) # Cache for byte-identical inputs across selectors
     with torch.no_grad():
         for sel in selectors:
             for ret in retentions:
@@ -526,25 +598,49 @@ for seed in seeds:
                             "spearman_rho": spearman_rho, "topk_overlap": overlap, "retained_oracle_mass": normalized_mass
                         })
                         
+                    meta = {k: v[0].item() if isinstance(v[0], torch.Tensor) else v[0] for k, v in metadata.items()}
                     results.append({
                         "seed": seed, "selector": sel, "retention": ret, 
-                        "image_id": img_id[0], "deg_type": deg_type[0],
+                        "image_id": img_id[0], "deg_type": meta["deg_type"],
+                        "severity": float(meta["severity"]),
+                        "op_order": meta["op_order"],
+                        "deg_seed": int(meta["seed"]),
+                        "crop_top": int(meta["crop_top"]),
+                        "crop_left": int(meta["crop_left"]),
                         "psnr": float(psnr),
-                        "ssim": ssim_val,
+                        "ssim": float(ssim_val),
                         "lpips": float('NaN'),
                         "active_tokens": getattr(model, 'last_active_tokens', int(ret * (deg_crop.shape[2]//8)*(deg_crop.shape[3]//8))),
-                        "latency_ms": latency_ms,
-                        "peak_mem_mb": torch.cuda.max_memory_allocated()/1024**2 if device=='cuda' else 0,
-                        "analytical_macs": macs
+                        "latency_ms": float(latency_ms),
+                        "peak_mem_mb": float(torch.cuda.max_memory_allocated()/1024**2 if device=='cuda' else 0),
+                        "analytical_macs": float(macs)
                     })
                         
 df_results = pd.DataFrame(results)
 df_results.to_csv(f"{OUTPUT_DIR}/run_b_results.csv", index=False)
-import json
-with open(f"{OUTPUT_DIR}/predictor_metrics.json", "w") as f:
-    json.dump(pred_metrics_list, f)
+df_pred_metrics = pd.DataFrame(pred_metrics_list)
+df_pred_metrics.to_csv(f"{OUTPUT_DIR}/predictor_metrics.csv", index=False)
 
 import matplotlib.pyplot as plt
+
+# Generate a sample risk-map visualization
+if len(val_batches) > 0 and 'oracle_map' in locals():
+    # Only visualize the last processed one as an example
+    plt.figure(figsize=(12, 4))
+    plt.subplot(1, 3, 1)
+    plt.imshow(clean_crop[0].permute(1, 2, 0).cpu().numpy())
+    plt.title("Clean")
+    plt.subplot(1, 3, 2)
+    plt.imshow(deg_crop[0].permute(1, 2, 0).cpu().numpy())
+    plt.title("Degraded")
+    plt.subplot(1, 3, 3)
+    H_p = deg_crop.shape[2] // model.patch_size
+    W_p = deg_crop.shape[3] // model.patch_size
+    plt.imshow(oracle_map[0].view(H_p, W_p).cpu().numpy(), cmap='hot')
+    plt.title("Oracle Risk Map")
+    plt.savefig(f"{OUTPUT_DIR}/risk_map_visualization.png")
+    plt.close()
+
 
 plt.figure(figsize=(10,6))
 for sel in df_results['selector'].unique():
