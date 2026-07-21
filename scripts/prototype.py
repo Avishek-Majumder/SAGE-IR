@@ -8,7 +8,6 @@ import matplotlib.pyplot as plt
 import sys
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src')))
 from sage_ir.utils.metrics import calculate_psnr, calculate_ssim, measure_latency, count_parameters
-import time
 
 # --- Dataset ---
 class SmokeDataset(torch.utils.data.Dataset):
@@ -60,15 +59,12 @@ class TinyViTRestorer(nn.Module):
         Ph, Pw = x.shape[2], x.shape[3]
         x = x.flatten(2).transpose(1, 2) # (B, N, embed_dim)
         x = x + self.pos_embed
-        
-        orig_x = x.clone()
-        
+
         if keep_mask is not None:
             # For simplicity, assume batch size 1 for masked inference in this prototype
             assert B == 1, "Prototype masked inference supports batch size 1"
             keep_idx = keep_mask[0].nonzero(as_tuple=True)[0]
-            drop_idx = (~keep_mask[0]).nonzero(as_tuple=True)[0]
-            
+
             x_kept = x[:, keep_idx, :]
             for block in self.blocks:
                 x_kept = block(x_kept)
@@ -194,8 +190,6 @@ def run_experiments():
             image_oracle_risks = torch.tensor(image_oracle_risks)
             
             for r in retention_ratios:
-                k = int(N * r)
-                
                 # Dense
                 if r == 1.0:
                     pred = model(deg_img)

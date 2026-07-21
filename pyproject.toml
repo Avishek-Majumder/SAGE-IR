@@ -17,13 +17,17 @@ dependencies = [
   "tqdm",
   "scikit-image",
   "einops",
+  "scipy",
+  "pandas",
+  "matplotlib",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-cov", "ruff", "mypy"]
+dev = ["pytest", "pytest-cov", "ruff", "mypy", "nbformat", "nbclient"]
 
 [tool.ruff]
 line-length = 100
+extend-exclude = ["notebooks"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

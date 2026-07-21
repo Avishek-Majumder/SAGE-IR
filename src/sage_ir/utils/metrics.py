@@ -49,6 +49,40 @@ def calculate_ssim(img1, img2, window_size=11, size_average=True):
     window = window.type_as(img1)
     return _ssim(img1, img2, window, window_size, channel, size_average).item()
 
+_lpips_model = None
+_lpips_available = None
+
+def calculate_lpips(img1, img2, net='alex'):
+    """Computes LPIPS perceptual distance between two [B, 3, H, W] images in [0, 1].
+
+    The `lpips` package downloads pretrained weights on first use, so it is
+    optional: if it is not installed, this returns NaN (once, with a printed
+    warning) instead of raising or fabricating a value.
+    """
+    global _lpips_model, _lpips_available
+    if _lpips_available is False:
+        return float('nan')
+
+    if _lpips_model is None:
+        try:
+            import lpips as lpips_pkg
+            _lpips_model = lpips_pkg.LPIPS(net=net)
+            _lpips_model.eval()
+            for p in _lpips_model.parameters():
+                p.requires_grad = False
+            _lpips_available = True
+        except ImportError:
+            print("WARNING: `lpips` package not installed; reporting LPIPS as NaN. "
+                  "Install it via requirements-kaggle.txt / requirements-dev.txt.")
+            _lpips_available = False
+            return float('nan')
+
+    model = _lpips_model.to(img1.device)
+    with torch.no_grad():
+        # LPIPS expects inputs scaled to [-1, 1].
+        dist = model(img1 * 2 - 1, img2 * 2 - 1)
+    return dist.mean().item()
+
 def count_parameters(model):
     return sum(p.numel() for p in model.parameters() if p.requires_grad)
 

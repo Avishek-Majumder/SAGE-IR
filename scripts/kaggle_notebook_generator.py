@@ -74,10 +74,19 @@ else:
                 raise RuntimeError("Fallback repository not found.")
     else:
         os.chdir("/kaggle/working/SAGE-IR")
-    
+
     # Ensure Python path is set
     sys.path.append(os.path.abspath("/kaggle/working/SAGE-IR/src"))
     sys.path.append(os.path.abspath("/kaggle/working/SAGE-IR"))
+
+    # Install the package and its pinned Kaggle dependencies (golden workflow,
+    # docs/project_plan.md section 12.2). Notebooks must not silently rely on
+    # whatever happens to already be on the base image.
+    print("Installing sage_ir and its dependencies...")
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "-r", "requirements-kaggle.txt"])
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "-e", ".", "--no-deps"])
+    with open("/kaggle/working/environment-freeze.txt", "w") as freeze_f:
+        subprocess.run([sys.executable, "-m", "pip", "freeze"], stdout=freeze_f, check=True)
 print("Current Working Directory:", os.getcwd())
 """
 
@@ -144,16 +153,7 @@ import random
 import numpy as np
 import torch
 import sys
-
-def seed_everything(seed=42):
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    torch.cuda.manual_seed(seed)
-    torch.cuda.manual_seed_all(seed)
-    os.environ["PYTHONHASHSEED"] = str(seed)
-    torch.backends.cudnn.deterministic = True
-    torch.backends.cudnn.benchmark = False
+from sage_ir.utils.seed import set_deterministic_seed as seed_everything
 
 def seed_worker(worker_id):
     worker_seed = torch.initial_seed() % 2**32
@@ -355,7 +355,7 @@ print("Run A Completed Successfully.")
 # --- Run B: Controlled Pilot (Oracle & Learned Risk) ---
 from sage_ir.utils.predictor_metrics import PredictorLoss
 from sage_ir.data.oracle import OracleRiskGenerator
-from sage_ir.utils.metrics import calculate_ssim, estimate_analytical_macs
+from sage_ir.utils.metrics import calculate_ssim, calculate_lpips, estimate_analytical_macs
 import pandas as pd
 import numpy as np
 import copy
@@ -376,23 +376,35 @@ pred_val_ids = train_ids[-8:]
 pred_train_dataset = DIV2KPilotDataset(pred_train_ids, data_dir=div2k_dir, crop_size=128, split='train')
 pred_val_dataset = DIV2KPilotDataset(pred_val_ids, data_dir=div2k_dir, crop_size=128, split='val')
 
+# Run B trains on the complete hash-verified pilot manifest (64 train / 16 val).
+# Run A's train_loader/val_loader above are a 32/16-image infra-check subset
+# and must not be reused as the actual pilot training data.
+pilot_train_dataset = DIV2KPilotDataset(train_ids, data_dir=div2k_dir, crop_size=128, split='train')
+pilot_val_dataset = DIV2KPilotDataset(val_ids, data_dir=div2k_dir, crop_size=128, split='val')
+pilot_val_loader = DataLoader(pilot_val_dataset, batch_size=1, shuffle=False)
+
 for seed in seeds:
     print(f"\\n=== Testing Seed {seed} ===")
     seed_everything(seed)
     model = PilotRestorer(patch_size=8, embed_dim=16, num_blocks=1).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=config["learning_rate"])
     scaler = torch.amp.GradScaler("cuda") if device == 'cuda' else None
-    
+
+    # Fresh per-seed loader so data order varies with the seed like model init does.
+    g_pilot = torch.Generator()
+    g_pilot.manual_seed(seed)
+    pilot_train_loader = DataLoader(pilot_train_dataset, batch_size=config["batch_size"], shuffle=True, worker_init_fn=seed_worker, generator=g_pilot)
+
     # 1. Train Dense Backbone
     best_psnr = 0.0
     patience_counter = 0
     best_model_state = None
-    
+
     # We do just 2 epochs for smoke test
     max_e = 2 if not torch.cuda.is_available() else config["max_epochs"]
     for epoch in range(max_e):
         model.train()
-        for deg_crop, clean_crop, img_id, metadata in train_loader:
+        for deg_crop, clean_crop, img_id, metadata in pilot_train_loader:
             deg_crop, clean_crop = deg_crop.to(device), clean_crop.to(device)
             optimizer.zero_grad()
             if device == 'cuda':
@@ -407,12 +419,12 @@ for seed in seeds:
                 loss = F.mse_loss(out, clean_crop)
                 loss.backward()
                 optimizer.step()
-            
+
         # Validation PSNR
         model.eval()
         val_psnr = 0.0
         with torch.no_grad():
-            for deg_crop, clean_crop, img_id, metadata in val_loader:
+            for deg_crop, clean_crop, img_id, metadata in pilot_val_loader:
                 deg_crop, clean_crop = deg_crop.to(device), clean_crop.to(device)
                 if device == 'cuda':
                     with torch.amp.autocast("cuda"):
@@ -421,7 +433,7 @@ for seed in seeds:
                     out = model(deg_crop, selector_type='dense')
                 mse = F.mse_loss(out, clean_crop).item()
                 val_psnr += 10 * math.log10(1.0 / mse) if mse > 0 else 100
-        val_psnr /= len(val_loader)
+        val_psnr /= len(pilot_val_loader)
         
         if val_psnr > best_psnr + config["minimum_improvement"]:
             best_psnr = val_psnr
@@ -505,7 +517,7 @@ for seed in seeds:
                 
                 pred_r = model.risk_predictor(model.patch_embed(deg_crop).flatten(2).transpose(1, 2), 16, 16)
                 val_pred_loss += loss_fn(pred_r, r_map_batch).item()
-        val_pred_loss /= len(val_loader)
+        val_pred_loss /= len(pred_val_loader)
         
         if val_pred_loss < best_pred_loss - config.get("predictor_min_improvement", 0.001):
             best_pred_loss = val_pred_loss
@@ -527,17 +539,17 @@ for seed in seeds:
     # 6. Evaluate all selectors
     model.eval()
     assert not any(m.training for m in model.modules()), "All modules must be in eval mode for validation"
-    val_batches = list(val_loader) # Cache for byte-identical inputs across selectors
+    val_batches = list(pilot_val_loader) # Cache for byte-identical inputs across selectors
     with torch.no_grad():
         for sel in selectors:
             for ret in retentions:
                 if sel == 'dense' and ret < 1.0: continue
-                
+
                 # Reset memory before configuration
                 if torch.cuda.is_available():
                     torch.cuda.reset_peak_memory_stats()
-                
-                for deg_crop, clean_crop, img_id, deg_type in val_loader:
+
+                for deg_crop, clean_crop, img_id, deg_type in pilot_val_loader:
                     deg_crop, clean_crop = deg_crop.to(device), clean_crop.to(device)
                     
                     if torch.cuda.is_available():
@@ -563,6 +575,7 @@ for seed in seeds:
                     mse = F.mse_loss(out, clean_crop).item()
                     psnr = 10 * math.log10(1.0 / mse) if mse > 0 else 100
                     ssim_val = calculate_ssim(out, clean_crop)
+                    lpips_val = calculate_lpips(out, clean_crop)
                     macs = estimate_analytical_macs(model, deg_crop, retention_ratio=ret, selector_type=sel)
                     
                     # Track predictor metrics if learned
@@ -609,7 +622,7 @@ for seed in seeds:
                         "crop_left": int(meta["crop_left"]),
                         "psnr": float(psnr),
                         "ssim": float(ssim_val),
-                        "lpips": float('NaN'),
+                        "lpips": float(lpips_val),
                         "active_tokens": getattr(model, 'last_active_tokens', int(ret * (deg_crop.shape[2]//8)*(deg_crop.shape[3]//8))),
                         "latency_ms": float(latency_ms),
                         "peak_mem_mb": float(torch.cuda.max_memory_allocated()/1024**2 if device=='cuda' else 0),

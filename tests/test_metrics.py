@@ -1,5 +1,4 @@
 import torch
-import math
 from sage_ir.utils.metrics import calculate_psnr, calculate_ssim
 from sage_ir.utils.predictor_metrics import calculate_predictor_metrics, PredictorLoss
 

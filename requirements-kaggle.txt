@@ -1,0 +1,22 @@
+# Kaggle runtime dependencies for SAGE-IR pilot notebooks.
+# Intentionally unpinned per docs/project_plan.md Appendix A.1: do not lock a
+# fragile CUDA/PyTorch build before the first reproducible GPU run. After that
+# run, freeze the exact working set with `pip freeze` and record it alongside
+# the checkpoint (see docs/kaggle_workflow.md).
+#
+# torch/torchvision/numpy/pandas/scipy/matplotlib ship preinstalled on Kaggle
+# GPU images; they are still listed here so `pip install -e .` is reproducible
+# on Colab or any non-Kaggle fallback environment.
+torch
+torchvision
+numpy
+opencv-python-headless
+Pillow
+PyYAML
+tqdm
+scikit-image
+einops
+scipy
+pandas
+matplotlib
+lpips

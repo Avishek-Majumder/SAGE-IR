@@ -1,0 +1,8 @@
+# Local development tooling for SAGE-IR.
+# Install with: pip install -e . -r requirements-dev.txt
+pytest
+pytest-cov
+ruff
+mypy
+nbformat
+nbclient

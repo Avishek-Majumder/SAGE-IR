@@ -1,7 +1,6 @@
 import yaml
 import csv
 import os
-from typing import Dict, Any, List
 
 def validate_dataset_registry(yaml_path: str) -> bool:
     """Validates that the dataset registry contains required fields."""

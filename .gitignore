@@ -31,3 +31,4 @@ artifacts/
 venv/
 .DS_Store
 Thumbs.db
+*.egg-info/

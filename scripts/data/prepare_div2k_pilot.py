@@ -93,7 +93,6 @@ def apply_lowlight(img, gamma=0.3, noise_severity=0.05):
 
 def apply_jpeg(img, quality=50):
     # PyTorch natively supports JPEG encode/decode for testing
-    import torchvision.transforms.functional as TF
     import torchvision.io as io
     img_u8 = (img * 255).byte()
     # Save to memory buffer and decode

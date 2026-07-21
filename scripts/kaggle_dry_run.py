@@ -4,7 +4,7 @@ import torch.nn.functional as F
 from torch.cuda.amp import autocast, GradScaler
 from torch.utils.data import DataLoader, TensorDataset
 from sage_ir.models.pilot_restorer import PilotRestorer
-from sage_ir.utils.predictor_metrics import PredictorLoss, calculate_predictor_metrics
+from sage_ir.utils.predictor_metrics import PredictorLoss
 
 # Simulate a small dataset of 32 train, 16 val patches (128x128)
 def create_dummy_datasets():

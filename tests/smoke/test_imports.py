@@ -12,6 +12,6 @@ def test_sage_ir_import():
 def test_sage_ir_models_import():
     src_path = Path(__file__).parent.parent.parent / "src"
     sys.path.insert(0, str(src_path))
-    
-    import sage_ir.models.sage_ir
+
+    import sage_ir.models.sage_ir  # noqa: F401 -- import itself is the assertion
     # If it imports without error, the test passes

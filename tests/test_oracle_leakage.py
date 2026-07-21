@@ -19,7 +19,7 @@ def test_inference_mode_no_oracle():
     # Inference should run without passing oracle_scores for 'learned' selector
     # If it leaked, it would crash or demand oracle_scores.
     try:
-        out = model(x, selector_type='learned', retention_ratio=0.5)
+        model(x, selector_type='learned', retention_ratio=0.5)
         success = True
     except TypeError:
         success = False

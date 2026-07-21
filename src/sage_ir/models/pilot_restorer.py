@@ -111,9 +111,9 @@ class PilotRestorer(nn.Module):
             for b in range(B):
                 idx = mask[b].nonzero(as_tuple=True)[0]
                 topk_idx_list.append(idx)
-            # Ensure all batches have same number of retained tokens
-            # For Oracle generation B=1 anyway.
-            K = topk_idx_list[0].shape[0]
+            # torch.stack enforces that every batch element retained the same
+            # token count (raises RuntimeError otherwise). For Oracle
+            # generation B=1 anyway.
             topk_idx = torch.stack(topk_idx_list)
         elif selector_type == 'dense' or retention_ratio == 1.0:
             mask = None

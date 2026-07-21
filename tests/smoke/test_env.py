@@ -1,6 +1,5 @@
 import os
 import torch
-import numpy as np
 import random
 from sage_ir.utils.seed import set_deterministic_seed
 from sage_ir.utils.logger import get_logger
@@ -29,7 +28,7 @@ def test_registry_validation():
     experiment_csv = os.path.join('docs', 'experiment_registry.csv')
     
     if os.path.exists(dataset_yaml):
-        assert validate_dataset_registry(dataset_yaml) == True
-    
+        assert validate_dataset_registry(dataset_yaml)
+
     if os.path.exists(experiment_csv):
-        assert validate_experiment_registry(experiment_csv) == True
+        assert validate_experiment_registry(experiment_csv)
