@@ -22,6 +22,23 @@ def test_ssim_identical():
     ssim = calculate_ssim(img1, img2, window_size=11)
     assert abs(ssim - 1.0) < 1e-4, f"Expected SSIM ~ 1.0, got {ssim}"
 
+def test_ssim_mismatched_dtype():
+    """Regression test: on Kaggle, `out` comes out of torch.amp.autocast as
+    float16 while clean_crop stays float32. F.conv2d requires input/weight
+    dtypes to match exactly, so calculate_ssim must normalize dtypes itself
+    rather than relying on img1's dtype for the window.
+    """
+    img1 = torch.rand(1, 3, 64, 64).half()
+    img2 = img1.clone().float()
+    ssim = calculate_ssim(img1, img2, window_size=11)
+    assert abs(ssim - 1.0) < 1e-2, f"Expected SSIM ~ 1.0, got {ssim}"
+
+def test_psnr_mismatched_dtype():
+    img1 = torch.rand(1, 3, 64, 64).half()
+    img2 = img1.clone().float()
+    psnr = calculate_psnr(img1, img2, data_range=1.0)
+    assert psnr == float('inf') or psnr >= 40.0, f"Expected high PSNR for near-identical, got {psnr}"
+
 def test_predictor_metrics():
     preds = torch.tensor([[0.9, 0.1, 0.8, 0.2]])
     targets = torch.tensor([[1.0, 0.0, 0.9, 0.1]])

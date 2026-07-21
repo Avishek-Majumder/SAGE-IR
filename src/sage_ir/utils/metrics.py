@@ -4,6 +4,9 @@ import time
 import math
 
 def calculate_psnr(img1, img2, data_range=1.0):
+    # Cast to float32: img1/img2 may come from an autocast forward pass
+    # (float16) while the clean target stays float32, or vice versa.
+    img1, img2 = img1.float(), img2.float()
     mse = F.mse_loss(img1, img2)
     if mse == 0:
         return float('inf')
@@ -42,6 +45,11 @@ def _ssim(img1, img2, window, window_size, channel, size_average=True):
         return ssim_map.mean(1).mean(1).mean(1)
 
 def calculate_ssim(img1, img2, window_size=11, size_average=True):
+    # img1/img2 can arrive with mismatched dtypes (e.g. img1 produced inside
+    # torch.amp.autocast as float16 while img2 is the untouched float32
+    # target); F.conv2d requires input and weight to match exactly, so
+    # normalize both images -- and therefore the window -- to float32.
+    img1, img2 = img1.float(), img2.float()
     (_, channel, _, _) = img1.size()
     window = create_window(window_size, channel)
     if img1.is_cuda:
@@ -78,6 +86,9 @@ def calculate_lpips(img1, img2, net='alex'):
             return float('nan')
 
     model = _lpips_model.to(img1.device)
+    # Same mismatched-dtype hazard as calculate_ssim: normalize to float32
+    # since the LPIPS backbone's conv weights are float32.
+    img1, img2 = img1.float(), img2.float()
     with torch.no_grad():
         # LPIPS expects inputs scaled to [-1, 1].
         dist = model(img1 * 2 - 1, img2 * 2 - 1)
