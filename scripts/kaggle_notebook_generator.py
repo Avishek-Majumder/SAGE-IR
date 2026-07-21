@@ -98,12 +98,35 @@ import glob
 from scripts.data.prepare_div2k_pilot import generate_div2k_manifests, DIV2KPilotDataset
 
 # 1. Discover DIV2K training directory (assuming Dataset is https://www.kaggle.com/datasets/soumikrakshit/div2k-high-resolution-images)
+# Kaggle mirrors of this dataset nest the extracted folder inside itself, e.g.
+# .../datasets/soumikrakshit/div2k-high-resolution-images/DIV2K_train_HR/DIV2K_train_HR/0001.png
+# so the directory that *matches the name* is not necessarily the directory
+# that *contains the images* -- descend through same-named nesting until we
+# actually find .png files.
+def _resolve_leaf_image_dir(path):
+    for _ in range(4):
+        try:
+            entries = os.listdir(path)
+        except OSError:
+            return path
+        if any(e.lower().endswith(".png") for e in entries):
+            return path
+        nested = os.path.join(path, os.path.basename(path))
+        if os.path.isdir(nested):
+            path = nested
+            continue
+        return path
+    return path
+
 kaggle_input = "/kaggle/input"
 div2k_dir = None
 
 for root, dirs, files in os.walk(kaggle_input):
-    if "DIV2K_train_HR" in dirs or "DIV2K_train_HR" in root:
-        div2k_dir = os.path.join(root, "DIV2K_train_HR") if "DIV2K_train_HR" in dirs else root
+    if "DIV2K_train_HR" in dirs:
+        div2k_dir = _resolve_leaf_image_dir(os.path.join(root, "DIV2K_train_HR"))
+        break
+    if os.path.basename(root) == "DIV2K_train_HR":
+        div2k_dir = _resolve_leaf_image_dir(root)
         break
 
 if not div2k_dir or not os.path.exists(div2k_dir):

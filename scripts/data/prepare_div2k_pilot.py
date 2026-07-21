@@ -9,7 +9,7 @@ import numpy as np
 # We will deterministically select 64 for train, and 16 for val.
 # Seeded explicitly to avoid changes.
 
-def generate_div2k_manifests(output_dir="docs/manifests", seed=42):
+def generate_div2k_manifests(output_dir="manifests", seed=42):
     os.makedirs(output_dir, exist_ok=True)
     train_manifest_path = os.path.join(output_dir, "div2k_pilot_train.json")
     val_manifest_path = os.path.join(output_dir, "div2k_pilot_val.json")
@@ -111,7 +111,7 @@ def apply_mixed(img, op_order="blur_then_noise"):
     return img
 
 class DIV2KPilotDataset(torch.utils.data.Dataset):
-    def __init__(self, image_ids, data_dir=None, crop_size=128, split='train', manifest_dir="docs/manifests"):
+    def __init__(self, image_ids, data_dir=None, crop_size=128, split='train', manifest_dir="manifests"):
         self.image_ids = image_ids
         self.crop_size = crop_size
         self.split = split
